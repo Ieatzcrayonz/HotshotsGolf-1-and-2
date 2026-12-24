@@ -1,0 +1,20 @@
+# Nothing derived from the games' own files belongs in this repository.
+generated/
+overlays/
+analysis/
+game/
+*.iso
+*.cso
+*.chd
+*.elf
+*.ELF
+EBOOT*
+BOOT.BIN
+
+# Builds, saves and machine-specific files.
+/out/
+/games/*/out/
+/local/
+*.exe
+*.obj
+*.res
