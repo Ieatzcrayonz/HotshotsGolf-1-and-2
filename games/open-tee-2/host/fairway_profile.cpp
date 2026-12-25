@@ -107,6 +107,20 @@ const GameProfile &game() {
         // broke up; 5,000 brought the gaps in a 60 s menu run from 19 to 8
         // at full speed.
         .starvation_interval = 5'000u,
+        // Changing screens and loading a course, it unpacks with music still
+        // playing, some of it making system calls without a wait. At the
+        // defaults the audio thread then got a turn only every 100 ms or lost
+        // 15 ms at each boundary, and the music broke up into static. The
+        // first stays above any frame of play that waits for the GPU: at 15 ms
+        // the shot meter fell from 60 frames a second to 30.
+        .busy_charge_us = 40'000u,
+        .starvation_catch_up_us = 50'000u,
+        // 70 ms. At the default 46 a course load came within 3 ms of a gap.
+        .audio_lead_frames = 3'072u,
+        // A hole opens with only its wind and ambience, recorded at 6.7 kHz
+        // and brought in from silence in one step: heard plainly, the mirror
+        // images and the click were static.
+        .smooth_voices = true,
 
         // A North American console: English, and cross confirms.
         .system_language = 1u,
@@ -118,6 +132,10 @@ const GameProfile &game() {
         .readback_on_sync = true,
         .readback_depth = true,
         .no_vsync = true,
+        // It draws 30 frames a second in play and 60 at the shot meter.
+        // Blending up to 60 waits behind the read-backs above, so pictures
+        // came at an uneven 45, and changing over after the meter jumped.
+        .frame_blending = false,
 
         // No HD texture pack is offered: an AI-upscaled one was tried and
         // was not an improvement.

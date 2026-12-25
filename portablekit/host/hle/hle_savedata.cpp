@@ -108,9 +108,13 @@ const char *mode_name(std::uint32_t mode) {
 // Result codes written to the parameter block's result field.
 namespace result {
 constexpr std::uint32_t kOk = 0u;
+constexpr std::uint32_t kCancelled = 1u;  // the player backed out of the dialog
 constexpr std::uint32_t kLoadDataBroken = 0x80110306u;
 constexpr std::uint32_t kLoadNoData = 0x80110307u;
 constexpr std::uint32_t kLoadParam = 0x80110308u;
+// "No such save" from the dialog-free modes. Read off a game: it takes this
+// answer to FILES and GETSIZE as "make a new save", and 0x80110307 as a failure.
+constexpr std::uint32_t kRwNoData = 0x80110327u;
 constexpr std::uint32_t kDeleteNoData = 0x80110347u;
 constexpr std::uint32_t kSaveAccessError = 0x80110385u;
 constexpr std::uint32_t kSaveParam = 0x80110388u;
@@ -298,6 +302,13 @@ std::uint32_t do_save(psprecomp::GuestMemory &memory, std::uint32_t params, cons
 
 std::uint32_t do_delete(psprecomp::GuestMemory &memory, std::uint32_t params, const std::string &save_name) {
     const auto files = files_for(memory, params, save_name);
+    // DELETE without a name asks the console to show every save and let the
+    // player pick and confirm. No such list is drawn here, so nothing may be
+    // deleted: it ends as if the player backed out.
+    if (files.game_name.empty()) {
+        std::cerr << "[savedata] a delete list was asked for; there is none, so nothing is deleted\n";
+        return result::kCancelled;
+    }
     if (!savedata::delete_save(state().memory_stick, files)) return result::kDeleteNoData;
     std::cerr << "[savedata] deleted " << savedata::save_folder(state().memory_stick, files).string() << "\n";
     return result::kOk;
@@ -473,8 +484,17 @@ std::uint32_t run_request(psprecomp::GuestMemory &memory, std::uint32_t params) 
     // is that a game asks GETSIZE while checking the memory stick, and that
     // answering it with a parameter error puts an error dialog on the screen
     // and stops the game there.
-    case kGetSize:
-        return do_sizes(memory, params);
+    // With no save of that name the answer is "no data", the blocks filled in
+    // all the same: only then does a game create its save without first
+    // calling the missing one corrupted.
+    case kGetSize: {
+        const std::uint32_t outcome = do_sizes(memory, params);
+        const auto files = files_for(memory, params, save_name);
+        if (outcome == result::kOk && !files.game_name.empty() &&
+            !savedata::save_exists(state().memory_stick, files))
+            return result::kRwNoData;
+        return outcome;
+    }
     case kList:
         return do_list(memory, params);
     // The dialog-free modes: MAKEDATA creates the save and writes its file,
@@ -492,12 +512,9 @@ std::uint32_t run_request(psprecomp::GuestMemory &memory, std::uint32_t params) 
     case kReadData:
         return do_load(memory, params, save_name);
     case kFiles: {
-        // FILES lists the files of one save. With no save yet it succeeds with
-        // an empty list. A game traced asks at its title right
-        // after an AUTOLOAD found no data, and again before its first save:
-        // a parameter error kept its title retrying and ignoring the pad, and
-        // "no data" made it report "Save failed". Listing an existing save is
-        // not implemented yet and still reports a parameter error.
+        // FILES lists the files of one save. A game traced asks at its title
+        // right after an AUTOLOAD found no data, and again before its first
+        // save: a parameter error kept its title retrying and ignoring the pad.
         const auto files = files_for(memory, params, save_name);
         const std::uint32_t list = memory.load32(params + param::kFileList);
         if (trace_savedata() && list != 0u) {
@@ -507,25 +524,29 @@ std::uint32_t run_request(psprecomp::GuestMemory &memory, std::uint32_t params) 
         }
         if (!files.game_name.empty() && list != 0u &&
             !std::filesystem::is_directory(savedata::save_folder(state().memory_stick, files))) {
-            // A game asks FILES before it creates its first save (after the
-            // player names a new game) and shows
-            // "Save failed" on any error, "no data" included. An empty list:
-            // the three result counts after the three maximums are zero.
+            // No save yet: an empty list (the three result counts after the
+            // three maximums are zero) and "no data" in this mode's own code.
+            // The load dialog's "no data" makes a game report "Save failed",
+            // and success with no files makes it report a corrupted save.
             for (std::uint32_t i = 3; i < 6u; ++i) memory.store32(list + i * 4u, 0u);
             std::cerr << "[savedata] FILES: no save yet, 0 files\n";
-            return 0u;
+            return result::kRwNoData;
         }
         if (files.game_name.empty() || list == 0u) return result::kLoadParam;
         // An existing save: its data files, in the secure list (the one the
-        // game traced asks for, with room for 30 and none for the other two). An entry is the PSP's file status record (0x58 bytes:
-        // mode, attributes, a 64-bit size, three dates, reserved words) and
-        // a 16-byte name. Dates are left zero. The game reads this before it
-        // loads or rewrites its save; a parameter error made it report both
-        // "Load failed" and "Save failed".
-        constexpr std::uint32_t kEntryBytes = 0x58u + 16u;
+        // game traced asks for, with room for 30 and none for the other two).
+        // An entry is 0x50 bytes: a mode and a reserved word, a 64-bit size,
+        // three 16-byte dates (left zero) and a 16-byte name. That size is the
+        // game's own: it clears 30 * 0x50 bytes for 30 entries and steps by
+        // 0x50. It wants its three files listed, each with exactly the size it
+        // saved; anything else and it calls the save corrupted before it
+        // writes. A parameter error made it report both "Load failed" and
+        // "Save failed".
+        constexpr std::uint32_t kEntryBytes = 0x50u;
+        constexpr std::uint32_t kEntryName = 0x40u;
         const std::uint32_t max_secure = memory.load32(list);
         const std::uint32_t entries = memory.load32(list + 6u * 4u);
-        std::vector<std::pair<std::string, std::uintmax_t>> found;
+        std::vector<std::pair<std::string, std::uint64_t>> found;
         std::error_code error;
         for (const auto &entry :
              std::filesystem::directory_iterator(savedata::save_folder(state().memory_stick, files), error)) {
@@ -536,7 +557,10 @@ std::uint32_t run_request(psprecomp::GuestMemory &memory, std::uint32_t params) 
             if (upper == "PARAM.SFO" || upper == "ICON0.PNG" || upper == "ICON1.PMF" || upper == "ICON1.PNG" ||
                 upper == "PIC1.PNG" || upper == "SND0.AT3")
                 continue;
-            found.emplace_back(std::move(name), entry.file_size());
+            auto file = files;
+            file.file_name = name;
+            const std::uint64_t size = savedata::data_file_size(state().memory_stick, file);
+            found.emplace_back(std::move(name), size);
         }
         std::sort(found.begin(), found.end());
         std::uint32_t count = 0;
@@ -546,15 +570,15 @@ std::uint32_t run_request(psprecomp::GuestMemory &memory, std::uint32_t params) 
             for (std::uint32_t i = 0; i < kEntryBytes; i += 4u) memory.store32(at + i, 0u);
             memory.store32(at + 0x00u, 0x21FFu);  // a regular file, rwx
             memory.store32(at + 0x08u, static_cast<std::uint32_t>(size));
-            memory.store32(at + 0x0Cu, static_cast<std::uint32_t>(static_cast<std::uint64_t>(size) >> 32));
-            write_cstring(memory, at + 0x58u, name, 16u);
+            memory.store32(at + 0x0Cu, static_cast<std::uint32_t>(size >> 32));
+            write_cstring(memory, at + kEntryName, name, 16u);
             ++count;
         }
         memory.store32(list + 3u * 4u, count);
         memory.store32(list + 4u * 4u, 0u);
         memory.store32(list + 5u * 4u, 0u);
         std::cerr << "[savedata] FILES: " << count << " file(s)";
-        for (std::uint32_t i = 0; i < count; ++i) std::cerr << " " << found[i].first;
+        for (std::uint32_t i = 0; i < count; ++i) std::cerr << " " << found[i].first << "=" << found[i].second;
         std::cerr << "\n";
         return 0u;
     }

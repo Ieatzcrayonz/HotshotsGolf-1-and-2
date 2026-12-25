@@ -51,6 +51,10 @@ bool write_save(const std::filesystem::path &memory_stick, const SaveFiles &file
                 std::string &error);
 bool delete_save(const std::filesystem::path &memory_stick, const SaveFiles &files);
 
+// The size of a data file as the game sees it, without what encryption adds;
+// 0 when the file does not exist.
+[[nodiscard]] std::uint64_t data_file_size(const std::filesystem::path &memory_stick, const SaveFiles &files);
+
 // Total size of the folder's files in bytes, 0 when it does not exist.
 [[nodiscard]] std::uint64_t save_size(const std::filesystem::path &memory_stick, const SaveFiles &files);
 

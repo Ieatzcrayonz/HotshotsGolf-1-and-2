@@ -270,6 +270,26 @@ struct GameProfile {
     // stretch, at a small cost per check. <prefix>_STARVATION_INTERVAL
     // overrides it.
     std::uint64_t starvation_interval = 20'000u;
+    // How much real time a thread may run without a wait, making system calls
+    // all the while, before the clock is moved on by it (Kernel::
+    // charge_busy_time). Until then the thread feeding the audio device does
+    // not get its turn. The sound is kept audio_lead_frames ahead of the device, so
+    // a game that loads like this while music plays needs less than that.
+    std::uint32_t busy_charge_us = 100'000u;
+    // The most a boundary (starvation_interval) moves the clock on to catch
+    // up with real time. Less than the boundaries are apart leaves the audio
+    // thread short by the difference each time.
+    std::uint32_t starvation_catch_up_us = 20'000u;
+    // How many frames (at 44100 Hz) a sound is kept ahead of the device: more
+    // rides out longer stretches without a turn for the audio thread, and
+    // every sound is heard that much later.
+    std::uint32_t audio_lead_frames = 2'048u;
+    // True filters the SAS voices as they are resampled and glides their
+    // volume over one grain when the game changes it. False joins the samples
+    // with straight lines, which mirrors a low-rate sample above its own range
+    // (a wind loop recorded at 6.7 kHz gains a hiss up to 20 kHz), and steps
+    // the volume. <prefix>_SAS_SMOOTH=0 or 1 overrides it.
+    bool smooth_voices = false;
 
     // --- Loading -------------------------------------------------------------
     // Fast loading (kernel/fast_loading.hpp) lets emulated time run ahead
@@ -305,6 +325,11 @@ struct GameProfile {
     // vsync setting reads as mailbox. A device without mailbox still gets
     // vsync, the one mode every device has.
     bool no_vsync = false;
+    // False for a game that plays better at its own rate: no frames are
+    // blended between the game's own, the setting is not offered and a saved
+    // one is ignored. A framebuffer set twice for one frame is shown once.
+    // <prefix>_FRAME_RATE still asks for a rate, for testing.
+    bool frame_blending = true;
     // Whether 2D artwork's edges are firmed up by default (video.crisp_artwork).
     bool crisp_artwork = false;
 

@@ -16,7 +16,7 @@ They are not emulated: each game's code was translated ahead of time into a Wind
 ## Features
 
 - Up to eight times the PSP's resolution (3840×2176), windowed or fullscreen
-- 60 pictures a second, blended from the games' own 30, with the shot meter in step
+- Open Tee: 60 pictures a second, blended from the game's own 30. Open Tee 2 runs at its own steady 30. Both have the shot meter at 60
 - Enhanced lighting: soft shading, glow and richer colour, on or off
 - Crisp artwork: firmer edges on enlarged 2D art and text
 - Xbox and PlayStation gamepads, or the keyboard
@@ -45,7 +45,8 @@ Saves and settings are in `%APPDATA%\Mulligan` (game 1) and `%APPDATA%\Fairway` 
 ## Status
 
 - **Open Tee**: a full 18-hole round has been played from start to finish.
-- **Open Tee 2**: menus, saves and shots on the first hole have been tested in this build. Other courses and modes have not all been checked.
+- **Open Tee 2**: menus and shots on the first hole have been tested in this build. Saving has been tested from 1.0.1 on: a first save, saving again, and loading after a restart. Other courses and modes have not all been checked.
+- The **Delete** button in either game's save menu does nothing: it opens a list on a PSP that these ports do not have. To remove a save, delete its folder in the game's saves folder below `%APPDATA%`.
 - **Not tested**: wireless multiplayer in either game. Some of the PSP network functions it uses are missing.
 - Tested on one PC only: Windows 11 with an NVIDIA RTX 4070 Ti.
 

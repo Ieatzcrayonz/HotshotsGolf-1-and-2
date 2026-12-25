@@ -1320,8 +1320,32 @@ static std::vector<std::uint8_t> make_relocation_test_prx() {
     return bytes;
 }
 
+// Overlay code is swapped by its address range: only what lies in the range
+// goes, from the table and from direct lookup, however large the range is
+// against the table.
+static void test_unregister_range() {
+    for (const std::uint32_t others : {2u, 4000u}) {
+        psprecomp::Runtime runtime;
+        for (std::uint32_t i = 0; i < others; ++i)
+            runtime.register_function(0x08900000u + i * 4u, &chained_same_context, "other");
+        for (const std::uint32_t address : {0x08803FFCu, 0x08804000u, 0x088043FCu, 0x08804400u})
+            runtime.register_function(address, &chained_same_context, "overlay");
+        runtime.unregister_functions(0x08804000u, 0x08804400u);
+        require(!runtime.has_function(0x08804000u) && !runtime.has_function(0x088043FCu),
+                "Unregistering a range kept a function in it");
+        require(runtime.has_function(0x08803FFCu) && runtime.has_function(0x08804400u) &&
+                    runtime.has_function(0x08900000u) && runtime.has_function(0x08900000u + (others - 1u) * 4u),
+                "Unregistering a range dropped a function outside it");
+        runtime.unregister_functions(0x08804400u, 0x08804400u);
+        require(runtime.has_function(0x08804400u), "Unregistering an empty range dropped a function");
+        runtime.register_function(0x08804000u, &chained_same_context, "overlay again");
+        require(runtime.has_function(0x08804000u), "A range could not be registered again");
+    }
+}
+
 int main() {
     try {
+        test_unregister_range();
         test_import_return_context_guard();
         test_chained_call_context_guard();
         test_nested_direct_chain_context_guard();

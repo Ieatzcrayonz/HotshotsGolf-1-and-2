@@ -371,7 +371,7 @@ public:
     // draws and reads the time, or polls a ring buffer, sees it move. Called
     // as every import finishes, this moves emulated time on by the real time
     // the thread has run since it last waited or was charged (at most
-    // kBusyChargeMaxUs at a time), once that is at least kBusyChargeMinUs
+    // kBusyChargeMaxUs at a time), once that is at least GameProfile::busy_charge_us
     // (100 ms: longer than any frame of a game that waits for the vblank).
     // <prefix>_NO_BUSY_CLOCK turns it off.
     void charge_busy_time();

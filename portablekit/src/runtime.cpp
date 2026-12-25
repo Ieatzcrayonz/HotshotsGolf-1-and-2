@@ -1211,11 +1211,7 @@ void Runtime::arithmetic_overflow(std::uint32_t pc, std::uint32_t instruction) {
 }
 
 void Runtime::unregister_functions(std::uint32_t start, std::uint32_t end) {
-    for (auto it = functions_.begin(); it != functions_.end();) {
-        if (it->first < start || it->first >= end) {
-            ++it;
-            continue;
-        }
+    const auto drop = [this](auto it) {
         const std::uint32_t c = memory_.canonical(it->first);
         if (c >= direct_base_) {
             const std::size_t index = static_cast<std::size_t>(c - direct_base_) / 4u;
@@ -1224,8 +1220,20 @@ void Runtime::unregister_functions(std::uint32_t start, std::uint32_t end) {
                 direct_chainable_[index] = nullptr;
             }
         }
-        it = functions_.erase(it);
+        return functions_.erase(it);
+    };
+    if (start >= end) return;
+    // Code swapped in and out covers a small range of a table that holds the
+    // whole game: walking the table took 30-50 ms each time, in the middle of
+    // the game's frame, so a range with fewer addresses than the table has
+    // entries is looked up address by address.
+    if (static_cast<std::size_t>(end - start) < functions_.size()) {
+        for (std::uint32_t address = start; address < end; ++address)
+            if (const auto it = functions_.find(address); it != functions_.end()) drop(it);
+        return;
     }
+    for (auto it = functions_.begin(); it != functions_.end();)
+        it = it->first < start || it->first >= end ? std::next(it) : drop(it);
 }
 
 void Runtime::register_native_fast_path(std::uint32_t address, NativeFastPath function) {

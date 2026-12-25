@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -20,6 +21,44 @@ constexpr std::int32_t kVolumeUnity = 0x1000;
 
 [[nodiscard]] std::int32_t clamp16(std::int32_t value) noexcept {
     return std::clamp(value, -32768, 32767);
+}
+
+// The smooth resampler's filter: a Kaiser-windowed sinc, one row of weights
+// for each of 256 positions between two source samples. It passes the source's
+// own range and stops the mirror images above it.
+constexpr std::uint32_t kFilterPhases = 256u;
+using FilterTable = std::array<std::array<float, kSasTaps>, kFilterPhases>;
+const FilterTable &filter_table() {
+    static const FilterTable table = [] {
+        constexpr double kPi = 3.14159265358979323846;
+        constexpr double kCutoff = 0.84;  // of the source's highest frequency
+        constexpr double kBeta = 7.0;
+        const auto bessel = [](double x) {
+            double sum = 1.0, term = 1.0;
+            for (int k = 1; k < 32; ++k) {
+                term *= (x / (2.0 * k)) * (x / (2.0 * k));
+                sum += term;
+            }
+            return sum;
+        };
+        FilterTable rows{};
+        constexpr double kHalf = kSasTaps / 2.0;
+        for (std::uint32_t phase = 0; phase < kFilterPhases; ++phase) {
+            std::array<double, kSasTaps> row{};
+            double sum = 0.0;
+            for (std::uint32_t tap = 0; tap < kSasTaps; ++tap) {
+                const double x = static_cast<double>(tap) - (kHalf - 1.0) - static_cast<double>(phase) / kFilterPhases;
+                const double angle = kPi * kCutoff * x;
+                const double sinc = std::abs(angle) < 1e-9 ? 1.0 : std::sin(angle) / angle;
+                const double edge = std::max(0.0, 1.0 - (x / kHalf) * (x / kHalf));
+                row[tap] = sinc * bessel(kBeta * std::sqrt(edge));
+                sum += row[tap];
+            }
+            for (std::uint32_t tap = 0; tap < kSasTaps; ++tap) rows[phase][tap] = static_cast<float>(row[tap] / sum);
+        }
+        return rows;
+    }();
+    return table;
 }
 
 struct EnvelopeRate {
@@ -530,6 +569,86 @@ void SasCore::step_envelope(SasVoice &voice) {
     }
 }
 
+// The next source sample into the ring, or silence once the source has ended.
+void SasCore::push_ring(const psprecomp::GuestMemory &memory, SasVoice &voice) {
+    std::int16_t sample = 0;
+    if (!voice.source_ended) {
+        advance_source(memory, voice);
+        sample = voice.current;
+    }
+    if (voice.source_ended) {
+        sample = 0;
+        ++voice.tail;
+    }
+    voice.ring[voice.ring_at] = sample;
+    voice.ring_at = (voice.ring_at + 1u) % kSasTaps;
+}
+
+// One voice into the mix with the filtered resampler and a volume that glides
+// from the last render's to the one now set.
+void SasCore::render_smooth(const psprecomp::GuestMemory &memory, SasVoice &voice, std::size_t frames) {
+    constexpr std::uint32_t kCentre = kSasTaps / 2u - 1u;
+    if (!voice.primed) {
+        // Keyed on since the last render: the volume starts where the game
+        // set it, and the ring holds silence and then the first samples, the
+        // first of them at the filter's centre.
+        voice.primed = true;
+        voice.ring = {};
+        voice.ring_at = 0u;
+        voice.tail = 0u;
+        voice.mixed_left = voice.left;
+        voice.mixed_right = voice.right;
+        if (!voice.noise)
+            for (std::uint32_t tap = kCentre; tap < kSasTaps; ++tap) push_ring(memory, voice);
+    }
+    const FilterTable &table = filter_table();
+    const std::int32_t from_left = voice.mixed_left;
+    const std::int32_t from_right = voice.mixed_right;
+    const auto count = static_cast<std::int64_t>(frames);
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        std::int32_t sample = 0;
+        if (voice.noise) {
+            sample = noise_sample(voice);
+        } else if (voice.pitch > kPitchUnity) {
+            // Played above its own rate a sample has no images to stop.
+            const std::int32_t a = voice.ring[(voice.ring_at + kCentre) % kSasTaps];
+            const std::int32_t b = voice.ring[(voice.ring_at + kCentre + 1u) % kSasTaps];
+            sample = a + (((b - a) * static_cast<std::int32_t>(voice.phase)) >> 12);
+        } else {
+            const auto &row = table[voice.phase * kFilterPhases / kPitchUnity];
+            float sum = 0.0f;
+            for (std::uint32_t tap = 0; tap < kSasTaps; ++tap)
+                sum += row[tap] * static_cast<float>(voice.ring[(voice.ring_at + tap) % kSasTaps]);
+            sample = clamp16(static_cast<std::int32_t>(std::lrint(sum)));
+        }
+        step_envelope(voice);
+        const std::int64_t scaled = static_cast<std::int64_t>(sample) * voice.envelope;
+        const auto step = static_cast<std::int64_t>(frame) + 1;
+        // Rounded to nearest: rounding down adds an offset and a grain of its
+        // own to a quiet voice.
+        const std::int64_t left = from_left * count + (voice.left - from_left) * step;
+        const std::int64_t right = from_right * count + (voice.right - from_right) * step;
+        const double unit = 1.0 / (32768.0 * 4096.0 * static_cast<double>(count));
+        mix_[frame * 2u] += static_cast<std::int32_t>(std::lrint(static_cast<double>(scaled) * static_cast<double>(left) * unit));
+        mix_[frame * 2u + 1u] += static_cast<std::int32_t>(std::lrint(static_cast<double>(scaled) * static_cast<double>(right) * unit));
+        if (!voice.noise) {
+            voice.phase += voice.pitch;
+            while (voice.phase >= kPitchUnity) {
+                voice.phase -= kPitchUnity;
+                push_ring(memory, voice);
+            }
+            if (voice.tail >= kSasTaps) {
+                voice.playing = false;
+                voice.stage = EnvelopeStage::Off;
+                voice.envelope = 0;
+            }
+        }
+        if (!voice.playing) break;
+    }
+    voice.mixed_left = voice.left;
+    voice.mixed_right = voice.right;
+}
+
 void SasCore::render(const psprecomp::GuestMemory &memory, std::int16_t *output, std::size_t frames) {
     // The voices add up at full precision and the sum is clamped once, at the
     // end. Clamping after each voice made the result depend on the order of
@@ -545,6 +664,10 @@ void SasCore::render(const psprecomp::GuestMemory &memory, std::int16_t *output,
     for (std::uint32_t index = 0; index < max_voices_; ++index) {
         SasVoice &voice = voices_[index];
         if (!voice.playing || voice.paused) continue;
+        if (smooth_) {
+            render_smooth(memory, voice, frames);
+            continue;
+        }
 
         // Keying on leaves the decoder empty, so the first two source samples
         // that the interpolator needs are fetched here.
@@ -609,7 +732,12 @@ void SasCore::render(const psprecomp::GuestMemory &memory, std::int16_t *output,
 
 SasCore &sas_core(std::uint32_t handle) {
     static std::map<std::uint32_t, SasCore> cores;
-    return cores[handle];
+    const auto [entry, added] = cores.try_emplace(handle);
+    if (added) {
+        const char *asked = portablekit::env("SAS_SMOOTH");
+        entry->second.set_smooth(asked != nullptr ? asked[0] == '1' : portablekit::game().smooth_voices);
+    }
+    return entry->second;
 }
 
 } // namespace portablekit::audio

@@ -15,10 +15,14 @@ namespace {
 
 constexpr const char *kParamSfo = "PARAM.SFO";
 // SAVEDATA_FILE_LIST: 99 entries of a 13-byte name, its 16-byte hash and 3
-// bytes of padding.
+// spare bytes. Encryption pads a file to a multiple of 16 bytes, and a game may
+// check that FILES reports exactly the size it saved, so the first spare byte
+// holds how many bytes (0 to 15) were added. It is zero in a save made without
+// it (by an older version, or on a PSP), whose padded size is then all there is.
 constexpr std::size_t kFileListEntries = 99u;
 constexpr std::size_t kFileListEntrySize = 32u;
 constexpr std::size_t kFileListNameSize = 13u;
+constexpr std::size_t kFileListPaddingOffset = kFileListNameSize + 16u;
 // The mode a PSP picks for a game built with SDK 4 or later that passes a
 // key, which is what this game does.
 constexpr CryptMode kSaveMode = CryptMode::Mode5;
@@ -44,8 +48,13 @@ bool write_file(const std::filesystem::path &path, const std::vector<std::uint8_
     return !ec;
 }
 
-// A hash stored in the file list for `name`, if any.
-std::optional<Block> listed_hash(const ParamSfo &sfo, const std::string &name) {
+struct ListedFile {
+    Block hash{};
+    std::size_t padding{};  // bytes encryption added to the data
+};
+
+// What the file list holds for `name`, if anything.
+std::optional<ListedFile> listed_file(const ParamSfo &sfo, const std::string &name) {
     const auto *list = sfo.binary("SAVEDATA_FILE_LIST");
     if (list == nullptr) return std::nullopt;
     for (std::size_t offset = 0; offset + kFileListEntrySize <= list->size(); offset += kFileListEntrySize) {
@@ -53,9 +62,11 @@ std::optional<Block> listed_hash(const ParamSfo &sfo, const std::string &name) {
         for (std::size_t i = 0; i < kFileListNameSize && (*list)[offset + i] != 0u; ++i)
             entry_name.push_back(static_cast<char>((*list)[offset + i]));
         if (entry_name != name) continue;
-        Block hash{};
-        std::copy_n(list->begin() + static_cast<std::ptrdiff_t>(offset + kFileListNameSize), hash.size(), hash.begin());
-        return hash;
+        ListedFile file;
+        std::copy_n(list->begin() + static_cast<std::ptrdiff_t>(offset + kFileListNameSize), file.hash.size(),
+                    file.hash.begin());
+        if (const std::uint8_t padding = (*list)[offset + kFileListPaddingOffset]; padding < 16u) file.padding = padding;
+        return file;
     }
     return std::nullopt;
 }
@@ -115,8 +126,8 @@ LoadResult load_save(const std::filesystem::path &memory_stick, const SaveFiles 
             result.reason = "the save is encrypted with a game key but the game passed none";
             return result;
         }
-        if (const auto expected = listed_hash(*sfo, files.file_name);
-            expected && *expected != data_file_hash(*file, *mode, key)) {
+        const auto listed = listed_file(*sfo, files.file_name);
+        if (listed && listed->hash != data_file_hash(*file, *mode, key)) {
             result.reason = files.file_name + " does not match its hash in PARAM.SFO";
             return result;
         }
@@ -125,6 +136,7 @@ LoadResult load_save(const std::filesystem::path &memory_stick, const SaveFiles 
             result.reason = files.file_name + " is too short to be encrypted";
             return result;
         }
+        if (listed && listed->padding <= plain->size()) plain->resize(plain->size() - listed->padding);
         result.contents.data = std::move(*plain);
     } else {
         result.contents.data = *file;
@@ -179,19 +191,28 @@ bool write_save(const std::filesystem::path &memory_stick, const SaveFiles &file
         std::copy_n(files.file_name.begin(), std::min(files.file_name.size(), kFileListNameSize - 1u),
                     file_list.begin() + static_cast<std::ptrdiff_t>(slot));
         std::copy(hash.begin(), hash.end(), file_list.begin() + static_cast<std::ptrdiff_t>(slot + kFileListNameSize));
+        file_list[slot + kFileListPaddingOffset] =
+            static_cast<std::uint8_t>(stored.size() - kEncryptedHeaderSize - contents.data.size());
     } else {
         stored = contents.data;
     }
 
     ParamSfo sfo;
     sfo.set_string("CATEGORY", "MS", 4u);
-    sfo.set_integer("PARENTAL_LEVEL", contents.parental_level);
-    sfo.set_string("SAVEDATA_DETAIL", contents.detail, 1024u);
+    // A game that adds a file to its save may pass no texts with it; the ones
+    // the save already has stay.
+    const bool keep_texts = previous && contents.title.empty() && contents.savedata_title.empty() && contents.detail.empty();
+    const auto kept = [&](const char *key, const std::string &text) {
+        return keep_texts ? previous->string(key).value_or("") : text;
+    };
+    sfo.set_integer("PARENTAL_LEVEL", keep_texts ? previous->integer("PARENTAL_LEVEL").value_or(contents.parental_level)
+                                                 : contents.parental_level);
+    sfo.set_string("SAVEDATA_DETAIL", kept("SAVEDATA_DETAIL", contents.detail), 1024u);
     sfo.set_string("SAVEDATA_DIRECTORY", files.game_name + files.save_name, 64u);
     sfo.set_binary("SAVEDATA_FILE_LIST", file_list, static_cast<std::uint32_t>(file_list.size()));
     sfo.set_binary("SAVEDATA_PARAMS", std::vector<std::uint8_t>(kParamsSize, 0u), kParamsSize);
-    sfo.set_string("SAVEDATA_TITLE", contents.savedata_title, 128u);
-    sfo.set_string("TITLE", contents.title, 128u);
+    sfo.set_string("SAVEDATA_TITLE", kept("SAVEDATA_TITLE", contents.savedata_title), 128u);
+    sfo.set_string("TITLE", kept("TITLE", contents.title), 128u);
     std::vector<std::uint8_t> sfo_bytes = sfo.serialize();
     if (files.key) sign_param_sfo(sfo_bytes, *sfo.data_offset("SAVEDATA_PARAMS"), kSaveMode);
 
@@ -219,7 +240,24 @@ bool write_save(const std::filesystem::path &memory_stick, const SaveFiles &file
     return true;
 }
 
+std::uint64_t data_file_size(const std::filesystem::path &memory_stick, const SaveFiles &files) {
+    const auto folder = save_folder(memory_stick, files);
+    std::error_code ec;
+    const std::uintmax_t stored = std::filesystem::file_size(folder / files.file_name, ec);
+    if (ec) return 0u;
+    const auto sfo_bytes = read_file(folder / kParamSfo);
+    const auto sfo = sfo_bytes ? ParamSfo::parse(*sfo_bytes) : std::nullopt;
+    if (!sfo) return stored;
+    const auto *params = sfo->binary("SAVEDATA_PARAMS");
+    if (params == nullptr || params->empty() || (*params)[kParamsFlagsOffset] == 0u) return stored;
+    const auto listed = listed_file(*sfo, files.file_name);
+    const std::uint64_t added = kEncryptedHeaderSize + (listed ? listed->padding : 0u);
+    return stored > added ? stored - added : 0u;
+}
+
 bool delete_save(const std::filesystem::path &memory_stick, const SaveFiles &files) {
+    // Without a name the folder would be SAVEDATA itself: every save there is.
+    if (files.game_name.empty()) return false;
     std::error_code ec;
     const auto removed = std::filesystem::remove_all(save_folder(memory_stick, files), ec);
     return !ec && removed > 0u;

@@ -253,6 +253,19 @@ if(PSPRECOMP_BUILD_TESTS)
     add_test(NAME portablekit_pool_tests COMMAND portablekit_pool_tests)
 endif()
 
+# The SAS mixer: both resamplers and the gliding volume.
+if(PSPRECOMP_BUILD_TESTS)
+    add_executable(portablekit_sas_tests
+        "${PORTABLEKIT_ROOT}/tests/sas_tests.cpp"
+        "${PORTABLEKIT_ROOT}/tests/test_profile.cpp"
+        "${PORTABLEKIT_ROOT}/host/profile.cpp"
+        "${PORTABLEKIT_ROOT}/host/audio/sas_core.cpp")
+    target_include_directories(portablekit_sas_tests PRIVATE "${PORTABLEKIT_ROOT}/host" "${PORTABLEKIT_ROOT}/include")
+    target_link_libraries(portablekit_sas_tests PRIVATE psprecomp_core)
+    set_target_properties(portablekit_sas_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME portablekit_sas_tests COMMAND portablekit_sas_tests)
+endif()
+
 # Message pipes (sceKernel*MsgPipe): their bookkeeping, with no kernel.
 if(PSPRECOMP_BUILD_TESTS)
     add_executable(portablekit_pipe_tests

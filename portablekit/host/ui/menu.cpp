@@ -382,7 +382,7 @@ void Menu::video() {
             settings::save();
         }
     }
-    {
+    if (portablekit::game().frame_blending) {
         // The game's own rate stands first; the rates at or below it are not
         // offered (a game at 60 has no 45 or 60 to blend up to).
         const double own_rate = gpu::pacing::game_rate();
@@ -426,7 +426,7 @@ void Menu::video() {
             settings::save();
         }
     }
-    {
+    if (portablekit::game().frame_blending) {
         RowOptions o = options_for("video.frame_rate_auto",
                                    "On lowers the frame rate by itself when presenting that often would slow the "
                                    "game. Off keeps the chosen rate, and the game may then run below full speed.");

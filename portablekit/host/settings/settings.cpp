@@ -217,7 +217,12 @@ const std::vector<Field> &fields() {
          [](const Settings &s) { return std::string(s.fast_loading ? "1" : "0"); },
          [](Settings &s, const char *t) { s.fast_loading = variable_flag(t); }},
         {"video.frame_rate", "FRAME_RATE",
-         [](Settings &s, const std::string &t) { return kFrameRates.parse(t, s.frame_rate); },
+         [](Settings &s, const std::string &t) {
+             if (!kFrameRates.parse(t, s.frame_rate)) return false;
+             // A setting saved before the game stopped offering it.
+             if (!game().frame_blending) s.frame_rate = FrameRate::Fps30;
+             return true;
+         },
          [](const Settings &s) { return kFrameRates.format(s.frame_rate); },
          [](Settings &s, const char *t) {
              if (!kFrameRates.parse(t, s.frame_rate)) s.frame_rate = FrameRate::Fps30;

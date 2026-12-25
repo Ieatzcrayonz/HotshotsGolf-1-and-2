@@ -8713,7 +8713,19 @@ bool VulkanRenderer::present(std::uint32_t display_address,
     if (!impl.ready) return false;
     // <prefix>_NO_FLIP_PACE interpolates every flip, as before.
     static const bool no_flip_pace = portablekit::env("NO_FLIP_PACE") != nullptr;
-    if (impl.frame_rate != settings::FrameRate::Fps30 && !no_flip_pace) {
+    if (impl.frame_rate == settings::FrameRate::Fps30 && !portablekit::game().frame_blending) {
+        // The framebuffer set again at the vblank it was first set at: the
+        // same picture, which would be drawn and presented once more.
+        const std::int64_t moment_us = to_us(moment ? *moment : std::chrono::steady_clock::now());
+        if (display_address == impl.flipped_address && impl.draws == impl.flipped_draws &&
+            moment_us <= impl.flipped_moment_us) {
+            impl.ui_draw_data = nullptr;
+            return false;
+        }
+        impl.flipped_address = display_address;
+        impl.flipped_draws = impl.draws;
+        impl.flipped_moment_us = moment_us;
+    } else if (impl.frame_rate != settings::FrameRate::Fps30 && !no_flip_pace) {
         const std::int64_t moment_us = to_us(moment ? *moment : std::chrono::steady_clock::now());
         // A game may set the framebuffer twice for one frame (at once and at
         // the next vblank). The second is no new frame: taken as one it would

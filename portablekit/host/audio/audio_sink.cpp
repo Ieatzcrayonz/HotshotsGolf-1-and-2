@@ -24,8 +24,12 @@ namespace {
 // ~186 ms. Long enough that a slow guest frame does not underrun, short enough
 // that the guest's audio never lags visibly behind what is on screen.
 constexpr std::size_t kRingFrames = 8192u;
-// The device is kept two guest buffers ahead of the write cursor.
-constexpr std::size_t kPrebufferFrames = 2048u;
+// How far ahead of the device a producer starts (GameProfile::
+// audio_lead_frames), at most half the ring.
+[[nodiscard]] std::size_t prebuffer_frames() {
+    static const std::size_t frames = std::clamp<std::size_t>(game().audio_lead_frames, 512u, kRingFrames / 2u);
+    return frames;
+}
 
 [[nodiscard]] std::int16_t saturate(std::int32_t value) noexcept {
     return static_cast<std::int16_t>(std::clamp(value, -32768, 32767));
@@ -160,11 +164,12 @@ struct AudioSink::Impl {
         ++seconds;
         if (dump.active()) dump.flush();
         if (trace) {
-            std::printf("[audio] %llus frames=%llu peak=%d rms=%.1f silent=%llu dropped=%llu\n",
+            std::printf("[audio] %llus frames=%llu peak=%d rms=%.1f silent=%llu dropped=%llu lead=%lld\n",
                         static_cast<unsigned long long>(seconds),
                         static_cast<unsigned long long>(window_frames), window_peak, rms,
                         static_cast<unsigned long long>(window_silent),
-                        static_cast<unsigned long long>(window_dropped));
+                        static_cast<unsigned long long>(window_dropped),
+                        static_cast<long long>(write_end) - static_cast<long long>(read_position));
             std::fflush(stdout);
         }
         window_frames = 0u;
@@ -322,8 +327,8 @@ void AudioSink::mix(std::uint64_t &cursor, const std::int16_t *frames, std::size
     if (cursor < impl.read_position) {
         if (impl.trace && cursor != 0u)
             std::printf("[audio] producer %llu frames behind the device, restarted %zu ahead\n",
-                        static_cast<unsigned long long>(impl.read_position - cursor), kPrebufferFrames);
-        cursor = impl.read_position + kPrebufferFrames;
+                        static_cast<unsigned long long>(impl.read_position - cursor), prebuffer_frames());
+        cursor = impl.read_position + prebuffer_frames();
     }
 
     // The ring cannot hold what a runaway producer wants to write. Retire the
@@ -354,8 +359,8 @@ void AudioSink::mix(std::uint64_t &cursor, const std::int16_t *frames, std::size
 #else
     const bool draining = false;
 #endif
-    if (!draining && impl.write_end > impl.read_position + kPrebufferFrames) {
-        const auto ready = static_cast<std::size_t>(impl.write_end - impl.read_position - kPrebufferFrames);
+    if (!draining && impl.write_end > impl.read_position + prebuffer_frames()) {
+        const auto ready = static_cast<std::size_t>(impl.write_end - impl.read_position - prebuffer_frames());
         impl.scratch.resize(ready * kChannels);
         impl.retire(ready, impl.scratch.data(), true);
     }

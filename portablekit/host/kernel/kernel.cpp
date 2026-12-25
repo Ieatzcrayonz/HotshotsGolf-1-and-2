@@ -31,8 +31,6 @@ constexpr std::uint32_t kThreadArgumentHome = 0x40u;
 // sleeps that followed halved the frame rate of a game's busiest scenes.
 constexpr std::uint64_t kStarvationQuantumUs = 1000u;
 constexpr std::uint64_t kStarvationReferenceInterval = 20'000u;
-// The most a starvation boundary moves the clock on to catch up with real time.
-constexpr std::uint64_t kStarvationCatchUpMaxUs = 20000u;
 // Idle vblanks with no runnable thread before the scheduler reports a deadlock.
 constexpr std::uint64_t kIdleVBlankLimit = 60u * 60u * 5u;
 constexpr std::int32_t kInterruptIdentity = -2;
@@ -711,7 +709,7 @@ void Kernel::charge_busy_time() {
     if (off || interrupt_active_ || current_thread() == nullptr) return;
     // A frame that computes and then waits for the vblank never gets here:
     // only a thread that has gone this long without any wait is charged.
-    constexpr std::int64_t kBusyChargeMinUs = 100000;
+    const std::int64_t busy_charge_min_us = game().busy_charge_us;
     constexpr std::int64_t kBusyChargeMaxUs = 250000;
     const auto now = std::chrono::steady_clock::now();
     if (busy_thread_ != current_uid_ || busy_waits_ != waits_begun_) {
@@ -721,7 +719,7 @@ void Kernel::charge_busy_time() {
         return;
     }
     const std::int64_t ran_us = std::chrono::duration_cast<std::chrono::microseconds>(now - busy_since_).count();
-    if (ran_us < kBusyChargeMinUs) return;
+    if (ran_us < busy_charge_min_us) return;
     busy_since_ = now;
     advance_clock(now_us_ + static_cast<std::uint64_t>(std::min(ran_us, kBusyChargeMaxUs)));
     process_timers();
@@ -744,7 +742,8 @@ void Kernel::on_starvation(AllegrexContext &ctx) {
         const auto real_us = static_cast<std::uint64_t>(
             std::max<std::int64_t>(0, std::chrono::duration_cast<std::chrono::microseconds>(real_now - starvation_real_).count()));
         const std::uint64_t virtual_us = now_us_ - starvation_virtual_;
-        if (real_us > virtual_us) step_us = std::clamp(real_us - virtual_us, starvation_quantum_us_, kStarvationCatchUpMaxUs);
+        if (real_us > virtual_us) step_us = std::clamp(real_us - virtual_us, starvation_quantum_us_,
+                                 std::max<std::uint64_t>(starvation_quantum_us_, game().starvation_catch_up_us));
     }
     advance_clock(now_us_ + step_us);
     starvation_real_ = std::chrono::steady_clock::now();

@@ -14,6 +14,9 @@ inline constexpr std::uint32_t kSasMaxVoices = 32u;
 // and scaled up only when the guest asks to read it.
 inline constexpr std::int32_t kEnvelopeMax = 0x7FFF;
 
+// Source samples the smooth resampler weighs for each output sample.
+inline constexpr std::uint32_t kSasTaps = 16u;
+
 enum class EnvelopeStage { Off, Attack, Decay, Sustain, Release };
 
 struct SasVoice {
@@ -69,6 +72,15 @@ struct SasVoice {
     std::array<std::uint8_t, 4> curves{};
     std::int64_t sustain_level{};
     std::int64_t height{};
+
+    // The smooth resampler (set_smooth): the last kSasTaps source samples as
+    // a ring whose oldest is at `ring_at`, the silent samples fed to it since
+    // the source ended, and the volume reached at the end of the last render.
+    std::array<std::int16_t, kSasTaps> ring{};
+    std::uint32_t ring_at{};
+    std::uint32_t tail{};
+    std::int32_t mixed_left{};
+    std::int32_t mixed_right{};
 };
 
 // The curves of the explicit envelope, as __sceSasSetADSRmode numbers them.
@@ -110,12 +122,17 @@ public:
     // One bit per voice, set while the voice is paused.
     [[nodiscard]] std::uint32_t pause_flags() const noexcept;
 
+    // Filtered resampling and gliding volumes (GameProfile::smooth_voices).
+    void set_smooth(bool smooth) noexcept { smooth_ = smooth; }
+
     // Renders `frames` stereo frames into `output`, overwriting it.
     void render(const psprecomp::GuestMemory &memory, std::int16_t *output, std::size_t frames);
 
 private:
     void advance_source(const psprecomp::GuestMemory &memory, SasVoice &voice);
     void decode_block(const psprecomp::GuestMemory &memory, SasVoice &voice);
+    void render_smooth(const psprecomp::GuestMemory &memory, SasVoice &voice, std::size_t frames);
+    void push_ring(const psprecomp::GuestMemory &memory, SasVoice &voice);
     void step_envelope(SasVoice &voice);
     void step_explicit_envelope(SasVoice &voice);
     void make_envelope_explicit(SasVoice &voice);
@@ -123,6 +140,7 @@ private:
     std::uint32_t grain_{256u};
     std::uint32_t max_voices_{kSasMaxVoices};
     std::uint32_t output_mode_{};
+    bool smooth_{};
     std::array<SasVoice, kSasMaxVoices> voices_{};
     std::vector<std::int32_t> mix_;
 };

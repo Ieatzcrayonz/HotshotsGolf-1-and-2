@@ -148,6 +148,30 @@ void test_store() {
     check(loaded.status == LoadStatus::Ok && loaded.contents.data == contents.data, "the save loads back");
     check(loaded.contents.title == "Title" && loaded.contents.detail == "Detail", "the titles load back");
 
+    // A second file whose size is not a multiple of 16: the game must get back
+    // the size it saved, not the padded one, and the first file must stay.
+    SaveFiles second = files;
+    second.file_name = "DATA2.BIN";
+    SaveContents odd;
+    odd.data = std::vector<std::uint8_t>(1004u, 0x37u);
+    check(write_save(root, second, odd, error), "a second file is added to a save");
+    check(std::filesystem::file_size(folder / "DATA2.BIN") == 1008u + kEncryptedHeaderSize, "its stored form is padded");
+    check(data_file_size(root, second) == 1004u, "a file's size is reported without padding and header");
+    check(load_save(root, second).contents.data == odd.data, "a file loads back at the size it was saved with");
+    check(data_file_size(root, files) == 4096u && load_save(root, files).contents.data == contents.data,
+          "the first file is unchanged");
+    check(load_save(root, files).contents.title == "Title" && load_save(root, files).contents.parental_level == 1u,
+          "a file added without texts leaves the save's own");
+    {
+        SaveFiles plain = files;
+        plain.save_name = "PLAIN";
+        plain.key.reset();
+        check(write_save(root, plain, odd, error) && data_file_size(root, plain) == 1004u,
+              "an unencrypted file's size is reported as it is");
+        plain.file_name = "NONE.BIN";
+        check(data_file_size(root, plain) == 0u, "a missing file has no size");
+    }
+
     // A changed data file must be reported as broken. Flip the byte: the
     // encrypted data is different every run, so writing a fixed value can
     // leave it unchanged.
@@ -162,6 +186,8 @@ void test_store() {
     SaveFiles missing = files;
     missing.save_name = "OTHER";
     check(load_save(root, missing).status == LoadStatus::NoData, "a missing save reports no data");
+    check(!delete_save(root, SaveFiles{}) && std::filesystem::exists(folder / "DATA.BIN"),
+          "a delete without a name deletes nothing");
     check(delete_save(root, files) && !std::filesystem::exists(folder), "a save is deleted");
     std::filesystem::remove_all(root);
 }

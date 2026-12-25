@@ -3,8 +3,8 @@
 101 RCDATA "splash.jpg"
 1 RT_MANIFEST "launcher.manifest"
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -12,8 +12,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Hotshots Golf 1 and 2 launcher"
       VALUE "ProductName", "Hotshots Golf 1 and 2 (unofficial PC ports)"
-      VALUE "FileVersion", "1.0.0"
-      VALUE "ProductVersion", "1.0.0"
+      VALUE "FileVersion", "1.0.1"
+      VALUE "ProductVersion", "1.0.1"
       VALUE "OriginalFilename", "HotshotsGolf.exe"
     END
   END
